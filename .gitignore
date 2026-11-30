@@ -38,3 +38,8 @@ blob-report/
 playwright/.cache/
 *.pkg
 
+
+# Runtime secrets (never commit). The commit gate's gitleaks scan is the
+# enforcement; these patterns keep rotation leftovers untracked too.
+*.secret
+*.secret.*
