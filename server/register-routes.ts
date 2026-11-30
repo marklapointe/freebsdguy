@@ -33,6 +33,7 @@ import {
     safeDecode
 } from './lib/session-store.ts';
 import { getPosts, getPost, savePost, findPostByAlias } from './lib/posts.ts';
+import { filterPosts } from './lib/post-search.ts';
 import { buildMetaTags, injectMeta, publicOrigin } from './lib/og-meta.ts';
 import { feedResponse, postSlugOfPath } from './lib/rss.ts';
 import { AIServiceFactory } from './lib/ai-service.ts';
@@ -451,16 +452,17 @@ app.post('/api/admin/tokens', authenticate, requireAdmin, (req: AuthenticatedReq
 
 // Get posts
 app.get('/api/posts', (req: Request, res: Response) => {
-    const query = (req.query.q as string || '').toLowerCase();
+    const query = typeof req.query.q === 'string' ? req.query.q.trim() : '';
     if (query && getActive().security?.disablePublicSearch) {
         return res.status(403).json({ message: 'Search is disabled by security policy' });
     }
     const config = getActive();
     const postsDir = postsDirOf(config);
-    const posts = getPosts(postsDir, {
+    // Search covers every post; the page is cut from the matches, not the other way round.
+    const posts = filterPosts(getPosts(postsDir, {
         sortBy: (config.sortBy as 'title' | 'date' | 'author') || 'date',
         sortOrder: (config.sortOrder as 'asc' | 'desc') || 'desc'
-    });
+    }), query);
 
     // Always return paged shape so clients can honor config.pagination
     const defaultLimit = config.pagination || 10;
