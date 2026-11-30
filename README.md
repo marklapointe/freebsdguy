@@ -14,6 +14,8 @@ Most “simple” blogs still want Postgres, a cloud account, or a proprietary e
 - **Posts are `.md` files** — edit in vim, VS Code, or the built-in admin editor  
 - **Config and users are JSON** — readable, greppable, backup with `tar` or ZFS  
 - **Themes are JSON color packs** — dozens of skins (CRT, Miami, Win95, Matrix, …), each with light and dark  
+- **RSS feed** at `/rss.xml`: an autodiscovery link in the `<head>` of every page the server sends (the Vite dev server does not add it), and a link in the footer whenever the footer is shown (it is shown when `footer.show` is not false and a copyright or credit text is set)  
+  The feed lists the newest 20 public posts (not drafts or hidden), ordered by their ISO `date` (`YYYY-MM-DD`, optionally with a time and a zone). A post whose date is in another format sorts after every dated post and has no pubDate, so it appears only while fewer than 20 posts have readable dates. Only posts the site serves at `/post/<slug>` (letters, digits, `_`, `-`, up to 120 characters) are listed.  
 - **No MySQL, Postgres, SQLite, or Redis required** for day-to-day operation  
 
 If you can copy a folder, you can move your site.

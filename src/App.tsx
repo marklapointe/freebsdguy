@@ -156,6 +156,11 @@ function App() {
                         {footer.creditText ? (
                             <p data-testid="footer-credit">{expandFooterPlaceholders(footer.creditText, siteName)}</p>
                         ) : null}
+                        <p data-testid="footer-rss">
+                            <a href="/rss.xml" type="application/rss+xml">
+                                RSS feed
+                            </a>
+                        </p>
                     </footer>
                 )}
             </div>
