@@ -241,6 +241,9 @@ describe('App shell', () => {
         await waitFor(() => expect(screen.getByTestId('site-footer')).toBeTruthy());
         expect(screen.getByTestId('footer-copyright').textContent).toContain(String(new Date().getFullYear()));
         expect(screen.getByTestId('footer-credit').textContent).toContain('AppSite');
+        const rss = screen.getByTestId('footer-rss').querySelector('a');
+        expect(rss?.getAttribute('href')).toBe('/rss.xml');
+        expect(rss?.textContent).toBe('RSS feed');
     });
 
     it('session hydrate from /me; config catch; empty footer when hidden', async () => {

@@ -27,8 +27,10 @@ export default defineConfig({
       name: 'express-middleware',
       configureServer(server) {
         server.middlewares.use(async (req, res, next) => {
-          // /theme.css is same-origin CSS for the first-paint <link> (Track #1682).
-          if (req.url?.startsWith('/api') || req.url === '/theme.css') {
+          // Match the path, not the whole URL: the first-paint <link> is /theme.css?v=<hash>.
+          // /theme.css is same-origin CSS (Track #1682); /rss.xml is the feed (Track #2553).
+          const pathname = (req.url || '/').split('?')[0];
+          if (pathname.startsWith('/api') || pathname === '/theme.css' || pathname === '/rss.xml') {
             const { app } = await server.ssrLoadModule('./server/index.ts');
             app(req, res, next);
           } else {

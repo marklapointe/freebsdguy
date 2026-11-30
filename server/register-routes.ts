@@ -33,7 +33,8 @@ import {
     safeDecode
 } from './lib/session-store.ts';
 import { getPosts, getPost, savePost, findPostByAlias } from './lib/posts.ts';
-import { buildMetaTags, injectMeta } from './lib/og-meta.ts';
+import { buildMetaTags, injectMeta, publicOrigin } from './lib/og-meta.ts';
+import { feedResponse, postSlugOfPath } from './lib/rss.ts';
 import { AIServiceFactory } from './lib/ai-service.ts';
 import { calculateMD5, loadManifest, saveManifest, findDuplicate, findByName, withManifestLock } from './lib/images.ts';
 import { PublicConfigBuilder } from './lib/public-config.ts';
@@ -476,6 +477,25 @@ app.get('/api/posts', (req: Request, res: Response) => {
     });
 });
 
+// Public RSS 2.0 feed (before SPA catch-all)
+app.get('/rss.xml', (req: Request, res: Response) => {
+    const activeConfig = getActive();
+    const { body, cacheControl } = feedResponse({
+        config: {
+            siteName: activeConfig.siteName || 'MDWeb',
+            siteTagline: activeConfig.siteTagline,
+            siteUrl: activeConfig.siteUrl
+        },
+        posts: getPosts(postsDirOf(activeConfig)),
+        protocol: req.protocol,
+        forwardedProto: req.get('x-forwarded-proto'),
+        host: req.headers.host
+    });
+    res.set('Content-Type', 'application/rss+xml; charset=utf-8');
+    res.set('Cache-Control', cacheControl);
+    res.send(body);
+});
+
 // ---- AI proxy routes -------------------------------------------------------
 // Security model (review finding #1):
 //   * Only admins may override provider/baseUrl/modelId per request; contributors
@@ -783,21 +803,19 @@ if (fs.existsSync(distPath)) {
 
         try {
             const activeConfig = getActive();
-            // Prefer the configured public origin; fall back to the request's
-            // scheme + the Host header nginx set for the matched vhost. Never trust
-            // X-Forwarded-Host for a published og:url/canonical (link poisoning).
-            // X-Forwarded-Proto may only upgrade the scheme to https (jail nginx
-            // reaches node on the jail IP, so trust proxy 'loopback' never matches).
-            const origin =
-                activeConfig.siteUrl ||
-                `${req.protocol === 'https' || req.get('x-forwarded-proto') === 'https' ? 'https' : 'http'}://${String(req.headers.host || 'localhost').replace(/[^A-Za-z0-9.:[\]-]/g, '')}`;
+            const origin = publicOrigin({
+                siteUrl: activeConfig.siteUrl,
+                protocol: req.protocol,
+                forwardedProto: req.get('x-forwarded-proto'),
+                host: req.headers.host
+            });
 
-            const pathMatch = req.path.match(/^\/post\/([A-Za-z0-9_-]{1,120})$/);
+            const pathSlug = postSlugOfPath(req.path);
             let post = null;
             let isPost = false;
 
-            if (pathMatch) {
-                const slug = pathMatch[1];
+            if (pathSlug) {
+                const slug = pathSlug;
                 const postsDir = postsDirOf(activeConfig);
                 const gp = getPost(postsDir, slug);
                 if (gp) {

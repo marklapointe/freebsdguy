@@ -61,6 +61,11 @@ describe('og-meta: htmlEscape', () => {
 });
 
 describe('og-meta: stripMarkdownish / truncate', () => {
+    it('keeps the text budget for huge integers', () => {
+        expect(stripMarkdownish(BigInt(10) ** BigInt(25000)).length).toBeLessThanOrEqual(20_000);
+        expect(stripMarkdownish(BigInt(42))).toBe('42');
+    });
+
     it('strips markdown markers and collapses whitespace/newlines', () => {
         expect(stripMarkdownish('Hello **bold** and `code` link [x](http://e)\nsecond line')).toBe(
             'Hello bold and code link x second line'
@@ -112,6 +117,9 @@ describe('og-meta: buildMetaTags', () => {
         expect(joined).toContain('<meta property="og:image" content="http://localhost:3000/img/cover.png">');
         expect(joined).toContain('<meta name="twitter:card" content="summary_large_image">');
         expect(joined).toContain('<link rel="canonical" href="http://localhost:3000/">');
+        expect(joined).toContain(
+            '<link rel="alternate" type="application/rss+xml" title="The FreeBSD Guy RSS feed" href="http://localhost:3000/rss.xml">'
+        );
     });
 
     it('builds article meta for a known post', () => {
@@ -361,5 +369,57 @@ describe('og-meta: published date and description metadata', () => {
         const joined = buildMetaTags(makeArgs({ path: '/', isPost: false, post: null, config: { siteName: 'REVYNET', siteTagline: '', shareImage: '' } as any })).meta.join('\n');
         expect(joined).toContain('og:description" content="REVYNET"');
         expect(joined).toContain('<meta name="description" content="REVYNET">');
+    });
+});
+
+
+describe('stripMarkdownish: bounded work', () => {
+    it('is linear on a long run of unmatched brackets', () => {
+        for (const run of ['['.repeat(200_000), '[]('.repeat(70_000), '[a](b'.repeat(40_000), '[a]('.repeat(60_000), '[a]((((('.repeat(30_000)]) {
+            const t0 = Date.now();
+            stripMarkdownish(run);
+            expect(Date.now() - t0).toBeLessThan(1500);
+        }
+    });
+
+    it('removes link syntax however long the address is', () => {
+        expect(stripMarkdownish('[docs](https://x.test/' + 'a'.repeat(5000) + ') end')).toBe('docs end');
+    });
+
+    it('keeps a link readable when its address has parentheses', () => {
+        expect(stripMarkdownish('see [the docs](https://x.test/a_(b))')).toBe('see the docs');
+        expect(stripMarkdownish('[Function](https://en.wikipedia.org/wiki/Function_(mathematics)) ok')).toBe('Function ok');
+        expect(stripMarkdownish('[a](b\\)c) d')).toBe('a d');
+        expect(stripMarkdownish('[a](((((')).toBe('[a](((((');
+    });
+
+    it('stops reading a wide, nested list once the character budget is spent', () => {
+        const level = (inner: () => unknown) => Array.from({ length: 50 }, inner);
+        const wide = level(() => level(() => level(() => 'x'.repeat(1000))));
+        const t0 = Date.now();
+        expect(stripMarkdownish(wide).length).toBeLessThanOrEqual(20_000);
+        // 50 shared 10 MB strings: joining them whole would build a ~500 MB string.
+        const big = 'x'.repeat(10_000_000);
+        expect(stripMarkdownish(Array(50).fill(big)).length).toBeLessThanOrEqual(20_000);
+        expect(Date.now() - t0).toBeLessThan(2000);
+    });
+
+    it('keeps real links and images readable', () => {
+        expect(stripMarkdownish('see [the docs](https://x.test/a) and ![logo](/l.png) [x] (y)')).toBe('see the docs and logo [x] (y)');
+    });
+
+    it('reads a date as its ISO text instead of dropping it', () => {
+        expect(stripMarkdownish(new Date('2026-01-01T00:00:00Z'))).toContain('2026-01-01');
+    });
+
+    it('survives a self-containing list and drops plain objects', () => {
+        const cyc: unknown[] = ['a'];
+        cyc.push(cyc);
+        expect(() => stripMarkdownish(cyc)).not.toThrow();
+        expect(stripMarkdownish({ a: 1 })).toBe('');
+    });
+
+    it('caps how much text it will process', () => {
+        expect(stripMarkdownish('x'.repeat(100_000)).length).toBeLessThanOrEqual(20_000);
     });
 });

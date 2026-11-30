@@ -63,14 +63,125 @@ export function htmlEscape(value: unknown): string {
 }
 
 /**
+ * Images ![alt](url) and links [text](url) -> keep the visible text only.
+ * Plain scanning, not a regular expression: the pattern backtracks badly on
+ * long runs of unmatched brackets.
+ */
+function stripMarkdownLinks(s: string): string {
+    const nextOpen = indexFinder(s, '[');
+    const nextClose = indexFinder(s, ']');
+    const parenEnd = matchParens(s);
+    let out = '';
+    let i = 0;
+    for (;;) {
+        const open = nextOpen(i);
+        if (open === -1) break;
+        const close = nextClose(open + 1);
+        // No ']' left, so no link can follow.
+        if (close === -1) break;
+        const endParen = s[close + 1] === '(' ? parenEnd[close + 1] : -1;
+        if (endParen === -1) {
+            // Not a link: keep everything up to and including this bracket.
+            out += s.slice(i, open + 1);
+            i = open + 1;
+            continue;
+        }
+        const start = open > i && s[open - 1] === '!' ? open - 1 : open;
+        out += s.slice(i, start) + s.slice(open + 1, close);
+        i = endParen + 1;
+    }
+    return out + s.slice(i);
+}
+
+/**
+ * For every "(" the index of the ")" that closes it, or -1, in one pass over the
+ * text (escape-aware: a backslash protects the next character). Looking up a
+ * link destination is then constant time, so the scan stays linear.
+ */
+function matchParens(s: string): Int32Array {
+    const end = new Int32Array(s.length).fill(-1);
+    const open: number[] = [];
+    for (let j = 0; j < s.length; j++) {
+        const ch = s[j];
+        if (ch === '\\') j++;
+        else if (ch === '(') open.push(j);
+        else if (ch === ')' && open.length) end[open.pop() as number] = j;
+    }
+    return end;
+}
+
+/**
+ * Finder for the next `ch` at or after a position. Callers only ask for
+ * positions that never go backwards, so each result is remembered while it is
+ * still ahead and a miss is final: the whole scan stays linear.
+ */
+function indexFinder(s: string, ch: string): (from: number) => number {
+    let at = -2;
+    let asked = 0;
+    return (from) => {
+        // Going backwards invalidates what was remembered.
+        if (from < asked) at = -2;
+        asked = from;
+        if (at === -1) return -1;
+        if (at < from) at = s.indexOf(ch, from);
+        return at;
+    };
+}
+
+const MAX_NESTING = 3;
+const MAX_LIST_ITEMS = 50;
+const MAX_META_TEXT = 20_000;
+/** Larger integers are not rendered: turning one into a string costs more than the text budget. */
+const BIGINT_LIMIT = BigInt(10) ** BigInt(MAX_META_TEXT / 2);
+
+/** Characters of text still allowed; shared by one scalarText walk. */
+interface TextBudget {
+    left: number;
+}
+
+/** Text of a string, number, boolean or valid date, cut to the budget; null for anything else. */
+function leafText(v: unknown, budget: TextBudget): string | null {
+    let text: string | null = null;
+    if (typeof v === 'string') text = v;
+    else if (typeof v === 'number' || typeof v === 'boolean') text = String(v);
+    else if (typeof v === 'bigint') text = v > -BIGINT_LIMIT && v < BIGINT_LIMIT ? String(v) : '';
+    else if (v instanceof Date) text = Number.isNaN(v.getTime()) ? '' : v.toISOString();
+    if (text === null) return null;
+    const cut = text.slice(0, Math.max(0, budget.left));
+    budget.left -= cut.length;
+    return cut;
+}
+
+/**
+ * Text of a scalar, a date, or a short list of those. Plain objects are empty,
+ * never "[object Object]". Nesting, list length and the total characters read
+ * are all bounded, so a cyclic, wide or huge value cannot run away: the walk
+ * stops as soon as the budget is spent, before anything large is built.
+ */
+function walkText(v: unknown, budget: TextBudget, depth: number): string {
+    const leaf = leafText(v, budget);
+    if (leaf !== null) return leaf;
+    if (!Array.isArray(v) || depth >= MAX_NESTING) return '';
+    const parts: string[] = [];
+    for (const item of v.slice(0, MAX_LIST_ITEMS)) {
+        if (budget.left <= 0) break;
+        parts.push(walkText(item, budget, depth + 1));
+        budget.left -= 1; // the joining comma
+    }
+    return parts.join(',');
+}
+
+function scalarText(v: unknown): string {
+    return walkText(v, { left: MAX_META_TEXT }, 0);
+}
+
+/**
  * Strip Markdown-ish markup (bold/italic/code fences, link and image
  * syntax) and collapse whitespace (including newlines) into single spaces.
  * Angle brackets and quotes are preserved: callers HTML-escape afterwards.
  */
 export function stripMarkdownish(text: unknown): string {
-    let s = String(text ?? '');
-    // Images ![alt](url) and links [text](url) -> keep the visible text only.
-    s = s.replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1');
+    let s = stripMarkdownLinks(scalarText(text));
     // Emphasis / code fences.
     s = s.replace(/(\*\*|__|\*|_|`)/g, '');
     // Collapse runs of whitespace (including \n) into a single space.
@@ -83,6 +194,55 @@ export function truncate(text: unknown, max: number): string {
     const s = String(text ?? '');
     const cps = [...s]; // code points: never split an emoji or surrogate pair
     return cps.length > max ? cps.slice(0, max).join('') : s;
+}
+
+/**
+ * The configured public origin, or null when siteUrl is missing or is not a bare
+ * http(s) origin (no credentials, path, query or fragment). The config loader
+ * checks this on save; checking again here covers a hand-edited file.
+ */
+export function configuredOrigin(siteUrl: unknown): string | null {
+    if (typeof siteUrl !== 'string' || !siteUrl) return null;
+    let u: URL;
+    try {
+        u = new URL(siteUrl);
+    } catch {
+        return null;
+    }
+    const bare = u.pathname === '/' && !u.search && !u.hash && !u.username && !u.password;
+    return (u.protocol === 'https:' || u.protocol === 'http:') && bare && u.host ? u.origin : null;
+}
+
+const HOST_PORT_RE = /^([^:[\]]+|\[[0-9A-Fa-f:.]{2,45}\])(?::(\d{1,5}))?$/;
+const HOST_LABEL_RE = /^\w(?:[\w-]{0,61}\w)?$/;
+
+/** A Host header worth publishing: a DNS name or IPv4 address, or a bracketed IPv6 address, with an optional port 1-65535. */
+function isPublishableHost(host: string): boolean {
+    const m = HOST_PORT_RE.exec(host);
+    if (!m || host.length > 260) return false;
+    if (m[2] !== undefined && (Number(m[2]) < 1 || Number(m[2]) > 65535)) return false;
+    const shaped = m[1].startsWith('[') || m[1].replace(/\.$/, '').split('.').every((label) => HOST_LABEL_RE.test(label));
+    // The URL parser has the last word: 999.999.999.999, example.123 and [ab] look fine but are not hosts.
+    return shaped && URL.canParse(`http://${host}`);
+}
+
+/**
+ * The origin that published absolute URLs (og:url, canonical, the feed) point at.
+ * The configured siteUrl wins. Otherwise: the request's scheme plus the Host
+ * header nginx set for the matched vhost when it is a well-formed host (else
+ * localhost, never a half-valid URL). Never
+ * X-Forwarded-Host (link poisoning). X-Forwarded-Proto may only upgrade the
+ * scheme to https, reading the first entry of a proxy chain ("https, http"),
+ * because the jail's nginx reaches node on the jail IP, where trust proxy
+ * 'loopback' never matches.
+ */
+export function publicOrigin(args: { siteUrl?: string; protocol?: string; forwardedProto?: string; host?: string }): string {
+    const configured = configuredOrigin(args.siteUrl);
+    if (configured) return configured;
+    const forwarded = String(args.forwardedProto || '').split(',')[0].trim().toLowerCase();
+    const scheme = args.protocol === 'https' || forwarded === 'https' ? 'https' : 'http';
+    const host = args.host && isPublishableHost(args.host) ? args.host : 'localhost';
+    return `${scheme}://${host}`;
 }
 
 /**
@@ -192,6 +352,9 @@ export function buildMetaTags(args: MetaArgs): MetaTags {
     tags.push(`<meta name="twitter:description" content="${descriptionContent(post, isPost, config)}">`);
     tags.push(`<meta name="description" content="${descriptionContent(post, isPost, config)}">`);
     tags.push(`<link rel="canonical" href="${htmlEscape(ogUrl)}">`);
+    const feedHref = htmlEscape(resolveShareUrl('/rss.xml', args.origin));
+    const feedTitle = htmlEscape((config.siteName || 'MDWeb') + ' RSS feed');
+    tags.push(`<link rel="alternate" type="application/rss+xml" title="${feedTitle}" href="${feedHref}">`);
 
     return { title: htmlEscape(title), meta: tags };
 }
