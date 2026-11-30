@@ -7,6 +7,7 @@ import type { Express, Request, Response, NextFunction } from 'express';
 import fs from 'fs';
 import path from 'path';
 import bcrypt from 'bcryptjs';
+import { randomInt } from 'node:crypto';
 import jwt from 'jsonwebtoken';
 import sanitizeHtml from 'sanitize-html';
 import express from 'express';
@@ -59,6 +60,7 @@ import {
     loadThemeColorsForMode,
     themeFilePath
 } from './lib/themes.ts';
+import { applyThemeToShell, themeCssForSite, themeCssHash } from './lib/theme-css.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -81,6 +83,85 @@ const imagesDirOf = (config: { postsDir?: string }) =>
  */
 const themeDirForConfig = (config: { themeDir?: string }) =>
     resolveConfiguredPath(configDirOf(), config.themeDir || './themes');
+
+type ConfigBody = Record<string, unknown>;
+type CurrentConfig = ReturnType<typeof loadConfig>;
+
+const isObj = (v: unknown): v is ConfigBody => !!v && typeof v === 'object' && !Array.isArray(v);
+const stripHtml = (v: unknown): string | undefined =>
+    typeof v === 'string' ? sanitizeHtml(v, { allowedTags: [], allowedAttributes: {} }) : undefined;
+const cleanPath = (v: unknown): string | undefined =>
+    typeof v === 'string' && v.trim() && !v.includes('\0') ? v.trim() : undefined;
+
+/** POST /api/admin/config: the flat settings an admin may change. */
+function scalarConfigPatch(b: ConfigBody): ConfigBody {
+    const patch: ConfigBody = {};
+    if (b.siteName) patch.siteName = stripHtml(b.siteName);
+    if (b.siteLogo !== undefined) patch.siteLogo = stripHtml(b.siteLogo) || '';
+    if (b.currentTheme) patch.currentTheme = stripHtml(b.currentTheme);
+    for (const k of ['pagination', 'sortBy', 'sortOrder', 'searchPlacement'] as const) {
+        if (b[k] !== undefined) patch[k] = b[k];
+    }
+    const postsDir = cleanPath(b.postsDir);
+    if (postsDir) patch.postsDir = postsDir;
+    const themeDir = cleanPath(b.themeDir);
+    if (themeDir) patch.themeDir = themeDir;
+    return patch;
+}
+
+function footerConfigPatch(footer: ConfigBody, current: CurrentConfig): ConfigBody {
+    return {
+        ...current.footer,
+        ...footer,
+        ...(typeof footer.copyrightText === 'string' ? { copyrightText: stripHtml(footer.copyrightText) } : {}),
+        ...(typeof footer.creditText === 'string' ? { creditText: stripHtml(footer.creditText) } : {})
+    };
+}
+
+function securityConfigPatch(sec: ConfigBody, current: CurrentConfig): ConfigBody {
+    // Toggles are a full replacement (omitted -> false); connection settings keep prev
+    const prev = (current.security || {}) as ConfigBody;
+    const keep = (k: string): unknown => sec[k] ?? prev[k];
+    return {
+        authMode: keep('authMode'),
+        sessionTtlSeconds: keep('sessionTtlSeconds'),
+        sessionCookieName: keep('sessionCookieName'),
+        disableAI: !!sec.disableAI,
+        disableImages: !!sec.disableImages,
+        disablePublicSearch: !!sec.disablePublicSearch,
+        apiRateLimitWindow: keep('apiRateLimitWindow'),
+        apiRateLimitMax: keep('apiRateLimitMax'),
+        loginRateLimitWindow: keep('loginRateLimitWindow'),
+        loginRateLimitMax: keep('loginRateLimitMax'),
+        mcpRateLimitWindow: keep('mcpRateLimitWindow'),
+        mcpRateLimitMax: keep('mcpRateLimitMax'),
+        corsOrigins: keep('corsOrigins'),
+        trustProxy: keep('trustProxy')
+    };
+}
+
+function aiConfigPatch(ai: ConfigBody, current: CurrentConfig): ConfigBody {
+    const previousKey = current.aiConfig?.apiKey || '';
+    return {
+        ...current.aiConfig,
+        ...ai,
+        baseUrl: stripHtml(ai.baseUrl || ''),
+        modelId: stripHtml(ai.modelId || ''),
+        // Empty apiKey means "keep existing" so public redaction cannot wipe secrets
+        apiKey: typeof ai.apiKey === 'string' && ai.apiKey.length > 0 ? ai.apiKey : previousKey
+    };
+}
+
+/** The nested sections of POST /api/admin/config, each merged over the current config. */
+function objectConfigPatch(b: ConfigBody, current: CurrentConfig): ConfigBody {
+    const patch: ConfigBody = {};
+    if (isObj(b.footer)) patch.footer = footerConfigPatch(b.footer, current);
+    if (isObj(b.appearance)) patch.appearance = { ...current.appearance, ...b.appearance };
+    if (isObj(b.security)) patch.security = securityConfigPatch(b.security, current);
+    if (isObj(b.service)) patch.service = { ...current.service, ...b.service };
+    if (isObj(b.aiConfig)) patch.aiConfig = aiConfigPatch(b.aiConfig, current);
+    return patch;
+}
 
 /**
  * Express error handler — never leak the originating error message or status
@@ -307,12 +388,11 @@ app.get('/api/tokens', authenticate, (req: AuthenticatedRequest, res: Response) 
     res.json({ tokens: listTokensForUser(username) });
 });
 
-app.post('/api/tokens', authenticate, (req: AuthenticatedRequest, res: Response) => {
-    const username = req.user?.username as string;
-    const label = typeof req.body?.label === 'string' ? req.body.label : '';
+// Shared by POST /api/tokens and POST /api/admin/tokens: validate the scope, mint, audit, answer.
+const mintAndRespond = (username: string, label: string, rawScope: unknown, res: Response) => {
     let scope: ReturnType<typeof parseTokenScope>;
     try {
-        scope = parseTokenScope(req.body?.scope);
+        scope = parseTokenScope(rawScope);
     } catch (e: unknown) {
         const msg = e instanceof Error ? e.message : 'Invalid token scope';
         return res.status(400).json({ message: msg });
@@ -320,7 +400,7 @@ app.post('/api/tokens', authenticate, (req: AuthenticatedRequest, res: Response)
     try {
         const { plaintext, record } = mintToken(username, label, scope);
         writeAudit({ event: 'token', action: 'mint', username, tokenId: record.id, scope: record.scope });
-        res.status(201).json({
+        return res.status(201).json({
             token: plaintext,
             id: record.id,
             prefix: record.prefix,
@@ -331,9 +411,14 @@ app.post('/api/tokens', authenticate, (req: AuthenticatedRequest, res: Response)
         });
     } catch (e: unknown) {
         const msg = e instanceof Error ? e.message : 'Failed to mint token';
-        const status = /limit/i.test(msg) ? 400 : 400;
-        res.status(status).json({ message: msg });
+        return res.status(400).json({ message: msg });
     }
+};
+
+app.post('/api/tokens', authenticate, (req: AuthenticatedRequest, res: Response) => {
+    const username = req.user?.username as string;
+    const label = typeof req.body?.label === 'string' ? req.body.label : '';
+    return mintAndRespond(username, label, req.body?.scope, res);
 });
 
 app.delete('/api/tokens/:id', authenticate, (req: AuthenticatedRequest, res: Response) => {
@@ -360,29 +445,7 @@ app.post('/api/admin/tokens', authenticate, requireAdmin, (req: AuthenticatedReq
     if (!findUserByUsername(username)) {
         return res.status(404).json({ message: 'User not found' });
     }
-    let scope: ReturnType<typeof parseTokenScope>;
-    try {
-        scope = parseTokenScope(req.body?.scope);
-    } catch (e: unknown) {
-        const msg = e instanceof Error ? e.message : 'Invalid token scope';
-        return res.status(400).json({ message: msg });
-    }
-    try {
-        const { plaintext, record } = mintToken(username, label, scope);
-        writeAudit({ event: 'token', action: 'mint', username, tokenId: record.id, scope: record.scope });
-        res.status(201).json({
-            token: plaintext,
-            id: record.id,
-            prefix: record.prefix,
-            label: record.label,
-            username: record.username,
-            scope: record.scope,
-            createdAt: record.createdAt
-        });
-    } catch (e: unknown) {
-        const msg = e instanceof Error ? e.message : 'Failed to mint token';
-        res.status(400).json({ message: msg });
-    }
+    return mintAndRespond(username, label, req.body?.scope, res);
 });
 
 // Get posts
@@ -661,6 +724,30 @@ app.get(['/api/getimage', '/api/images/:filename'], (req: Request, res: Response
 
 // Serve static frontend files in production
 const distPath = path.resolve(__dirname, '../dist');
+
+// Theme CSS as a render-blocking stylesheet (Track #1682 FOUC follow-up).
+// Same origin, so the CSP ('self') allows the <link> the shell injects right
+// after the default bundle CSS. Content-hashed via ?v= for a year-long cache;
+// a missing pack yields an EMPTY stylesheet so the default shows unchanged.
+app.get('/theme.css', (req: Request, res: Response) => {
+    const config = getActive();
+    const css = themeCssForSite(
+        themeDirOf(),
+        config.currentTheme || 'dark',
+        config.siteName || 'MDWeb'
+    );
+    const hash = themeCssHash(css);
+    const v = typeof req.query.v === 'string' ? req.query.v : '';
+    res.setHeader('Content-Type', 'text/css; charset=utf-8');
+    if (v === hash) {
+        res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    } else {
+        res.setHeader('Cache-Control', 'no-cache');
+        res.setHeader('ETag', `"${hash}"`);
+    }
+    res.send(css);
+});
+
 console.log(`[INFO] Dist path: ${distPath} (exists: ${fs.existsSync(distPath)})`);
 if (fs.existsSync(distPath)) {
     // index:false — the SPA catch-all below reads index.html itself on every
@@ -738,12 +825,21 @@ if (fs.existsSync(distPath)) {
                 isPost
             };
             const { title, meta } = buildMetaTags(args);
-            // FOUC: first paint uses #mdweb-critical + boot script (data-theme-mode).
-            // Pack colors arrive via applyTheme; do not inject mode-guessed vars here.
+            // FOUC (Track #1682): the default bundle CSS loads first and in full;
+            // applyThemeToShell adds the theme as a SECOND render-blocking <link>
+            // (never @import, never JS-injected CSS), plus the server-side
+            // data-theme/-mode/-accent attrs, class="editorial", and the
+            // site-name meta the Navbar reads synchronously.
             // og:url/canonical can follow Host when siteUrl is unset: never let a shared cache keep it.
             res.set('Cache-Control', 'no-store');
             res.vary('Host');
-            res.send(injectMeta(shell, { title, meta }));
+            res.send(
+                applyThemeToShell(
+                    injectMeta(shell, { title, meta }),
+                    themeDirOf(),
+                    activeConfig
+                )
+            );
         } catch (err) {
             /* istanbul ignore next */
             console.error('[ERROR] meta injection failed:', err);
@@ -908,68 +1004,8 @@ app.post('/api/admin/images/delete-bulk', authenticate, requireWriter, async (re
 app.post('/api/admin/config', authenticate, requireAdmin, (req: AuthenticatedRequest, res: Response) => {
     try {
         const current = loadConfig();
-        const b = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
-        const isObj = (v: unknown): v is Record<string, unknown> =>
-            !!v && typeof v === 'object' && !Array.isArray(v);
-        const strip = (v: unknown): string | undefined =>
-            typeof v === 'string' ? sanitizeHtml(v, { allowedTags: [], allowedAttributes: {} }) : undefined;
-        const cleanPath = (v: unknown): string | undefined =>
-            typeof v === 'string' && v.trim() && !v.includes('\0') ? v.trim() : undefined;
-
-        const patch: Record<string, unknown> = {};
-        if (b.siteName) patch.siteName = strip(b.siteName);
-        if (b.siteLogo !== undefined) patch.siteLogo = strip(b.siteLogo) || '';
-        if (b.currentTheme) patch.currentTheme = strip(b.currentTheme);
-        for (const k of ['pagination', 'sortBy', 'sortOrder', 'searchPlacement'] as const) {
-            if (b[k] !== undefined) patch[k] = b[k];
-        }
-        const postsDir = cleanPath(b.postsDir);
-        if (postsDir) patch.postsDir = postsDir;
-        const themeDir = cleanPath(b.themeDir);
-        if (themeDir) patch.themeDir = themeDir;
-
-        if (isObj(b.footer)) {
-            patch.footer = {
-                ...(current.footer || {}),
-                ...b.footer,
-                ...(typeof b.footer.copyrightText === 'string' ? { copyrightText: strip(b.footer.copyrightText) } : {}),
-                ...(typeof b.footer.creditText === 'string' ? { creditText: strip(b.footer.creditText) } : {})
-            };
-        }
-        if (isObj(b.appearance)) patch.appearance = { ...(current.appearance || {}), ...b.appearance };
-        if (isObj(b.security)) {
-            // Toggles are a full replacement (omitted → false); connection settings keep prev
-            const prev = current.security || {};
-            patch.security = {
-                authMode: b.security.authMode ?? prev.authMode,
-                sessionTtlSeconds: b.security.sessionTtlSeconds ?? prev.sessionTtlSeconds,
-                sessionCookieName: b.security.sessionCookieName ?? prev.sessionCookieName,
-                disableAI: !!b.security.disableAI,
-                disableImages: !!b.security.disableImages,
-                disablePublicSearch: !!b.security.disablePublicSearch,
-                apiRateLimitWindow: b.security.apiRateLimitWindow ?? prev.apiRateLimitWindow,
-                apiRateLimitMax: b.security.apiRateLimitMax ?? prev.apiRateLimitMax,
-                loginRateLimitWindow: b.security.loginRateLimitWindow ?? prev.loginRateLimitWindow,
-                loginRateLimitMax: b.security.loginRateLimitMax ?? prev.loginRateLimitMax,
-                mcpRateLimitWindow: b.security.mcpRateLimitWindow ?? prev.mcpRateLimitWindow,
-                mcpRateLimitMax: b.security.mcpRateLimitMax ?? prev.mcpRateLimitMax,
-                corsOrigins: b.security.corsOrigins ?? prev.corsOrigins,
-                trustProxy: b.security.trustProxy ?? prev.trustProxy
-            };
-        }
-        if (isObj(b.service)) patch.service = { ...(current.service || {}), ...b.service };
-        if (isObj(b.aiConfig)) {
-            const ai = b.aiConfig;
-            const previousKey = current.aiConfig?.apiKey || '';
-            patch.aiConfig = {
-                ...(current.aiConfig || {}),
-                ...ai,
-                baseUrl: strip(ai.baseUrl || ''),
-                modelId: strip(ai.modelId || ''),
-                // Empty apiKey means "keep existing" so public redaction cannot wipe secrets
-                apiKey: typeof ai.apiKey === 'string' && ai.apiKey.length > 0 ? ai.apiKey : previousKey
-            };
-        }
+        const b = (req.body && typeof req.body === 'object' ? req.body : {}) as ConfigBody;
+        const patch = { ...scalarConfigPatch(b), ...objectConfigPatch(b, current) };
 
         const { config, warnings } = sanitizeConfig({ ...current, ...patch });
         if (warnings.length) console.warn('[WARN] POST /api/admin/config:', warnings.join('; '));
@@ -1113,7 +1149,7 @@ app.post('/api/admin/upload', authenticate, requireWriter, (req: AuthenticatedRe
         }
 
         // Generate a new filename: timestamp-random.webp
-        const newFilename = `${Date.now()}-${Math.round(Math.random() * 1E9)}.webp`;
+        const newFilename = `${Date.now()}-${randomInt(1_000_000_000)}.webp`;
         const outputPath = path.join(imagesDir, newFilename);
 
         // Convert to WebP using sharp (lazy-load so FreeBSD can start without native sharp)
