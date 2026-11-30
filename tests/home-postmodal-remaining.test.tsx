@@ -35,6 +35,8 @@ describe('Home remaining', () => {
         get.mockImplementation((url: string) => {
             if (url === '/config')
                 return Promise.resolve({ data: { pagination: 2, searchPlacement: 'bottom' } });
+            if (url.startsWith('/posts') && url.includes('q=zzz'))
+                return Promise.resolve({ data: { posts: [], total: 0 } });
             if (url.startsWith('/posts'))
                 return Promise.resolve({
                     data: {
@@ -57,6 +59,7 @@ describe('Home remaining', () => {
         fireEvent.change(screen.getByPlaceholderText(/Search posts/i), { target: { value: 'zzz' } });
         await waitFor(() => expect(screen.getByText(/No posts matching/i)).toBeTruthy());
         fireEvent.change(screen.getByPlaceholderText(/Search posts/i), { target: { value: '' } });
+        await waitFor(() => expect(screen.getByText('Alpha')).toBeTruthy());
         fireEvent.click(screen.getByText(/Load More/i));
         await waitFor(() => expect(get).toHaveBeenCalledWith(expect.stringContaining('offset=2')));
         await act(async () => {
@@ -93,6 +96,91 @@ describe('Home remaining', () => {
             </MemoryRouter>
         );
         await waitFor(() => expect(screen.queryByTestId('public-search')).toBeNull());
+    });
+});
+
+const ALL = Array.from({ length: 25 }, (_, i) => ({
+    slug: `p${i}`,
+    title: i === 21 ? 'IPv6 everywhere over WireGuard' : `Post number ${i}`,
+    summary: i >= 20 ? 'late' : 'early',
+    date: '2026-01-01'
+}));
+
+/** A server that filters on q, then pages. */
+function server(url: string) {
+    if (url === '/config') return Promise.resolve({ data: { pagination: 10, searchPlacement: 'top' } });
+    const params = new URLSearchParams(url.split('?')[1]);
+    const q = (params.get('q') || '').toLowerCase();
+    const limit = Number(params.get('limit'));
+    const offset = Number(params.get('offset'));
+    const hits = ALL.filter(p => !q || p.title.toLowerCase().includes(q) || p.summary.toLowerCase().includes(q));
+    return Promise.resolve({ data: { posts: hits.slice(offset, offset + limit), total: hits.length } });
+}
+
+describe('Home search asks the server (Mark 2026-11-30: search did not work)', () => {
+    beforeEach(() => {
+        get.mockReset();
+        get.mockImplementation(server);
+    });
+
+    it('finds a post that is not on the first page by asking the server', async () => {
+        render(<MemoryRouter><Home /></MemoryRouter>);
+        await waitFor(() => expect(screen.getByText('Post number 0')).toBeTruthy());
+        expect(screen.queryByText(/WireGuard/)).toBeNull();
+        fireEvent.change(screen.getByPlaceholderText(/Search posts/i), { target: { value: 'wireguard' } });
+        await waitFor(() => expect(screen.getByText(/IPv6 everywhere over WireGuard/)).toBeTruthy());
+        expect(screen.queryByText('Post number 0')).toBeNull();
+        expect(get.mock.calls.some(c => String(c[0]).includes('q=wireguard'))).toBe(true);
+    });
+
+    it('says so when nothing matches, and shows the list again when cleared', async () => {
+        render(<MemoryRouter><Home /></MemoryRouter>);
+        await waitFor(() => expect(screen.getByText('Post number 0')).toBeTruthy());
+        const box = screen.getByPlaceholderText(/Search posts/i);
+        fireEvent.change(box, { target: { value: 'zzzz' } });
+        await waitFor(() => expect(screen.getByText(/No posts matching/i)).toBeTruthy());
+        fireEvent.change(box, { target: { value: '' } });
+        await waitFor(() => expect(screen.getByText('Post number 0')).toBeTruthy());
+        expect(screen.queryByText(/No posts matching/i)).toBeNull();
+    });
+
+    it('Load More keeps the search term and appends the next page of matches', async () => {
+        render(<MemoryRouter><Home /></MemoryRouter>);
+        await waitFor(() => expect(screen.getByText('Post number 0')).toBeTruthy());
+        fireEvent.change(screen.getByPlaceholderText(/Search posts/i), { target: { value: 'e' } });
+        await waitFor(() => expect(get.mock.calls.some(c => String(c[0]).startsWith('/posts?q=e&limit=10&offset=0'))).toBe(true));
+        await waitFor(() => expect(screen.getByText(/Load More/i)).toBeTruthy());
+        fireEvent.click(screen.getByText(/Load More/i));
+        await waitFor(() =>
+            expect(get.mock.calls.some(c => /q=e&/.test(String(c[0])) && String(c[0]).includes('offset=10'))).toBe(true)
+        );
+    });
+
+    it('does not mix two searches: Load More waits for the new term, and a failed search shows an error, not the old list', async () => {
+        let releaseBeta: (v: unknown) => void = () => {};
+        get.mockImplementation((url: string) => {
+            if (url.includes('q=beta') && url.includes('offset=0')) {
+                return new Promise(resolve => { releaseBeta = resolve; });
+            }
+            if (url.includes('q=gamma')) return Promise.reject({ response: { status: 500 } });
+            return server(url);
+        });
+        render(<MemoryRouter><Home /></MemoryRouter>);
+        await waitFor(() => expect(screen.getByText('Post number 0')).toBeTruthy());
+        const box = screen.getByPlaceholderText(/Search posts/i);
+        fireEvent.change(box, { target: { value: 'beta' } });
+        await waitFor(() => expect(get.mock.calls.some(c => String(c[0]).includes('q=beta'))).toBe(true));
+        // beta's first page is still pending: no Load More that would page the old list
+        expect(screen.queryByText(/Load More/i)).toBeNull();
+        releaseBeta({ data: { posts: [{ slug: 'b1', title: 'Beta one', summary: '', date: '2026-01-01' }], total: 1 } });
+        await waitFor(() => expect(screen.getByText('Beta one')).toBeTruthy());
+        expect(screen.queryByText('Post number 0')).toBeNull();
+        expect(screen.getByRole('status').textContent).toMatch(/1 post matches beta/);
+
+        fireEvent.change(box, { target: { value: 'gamma' } });
+        await waitFor(() => expect(screen.getByRole('alert')).toBeTruthy());
+        expect(screen.queryByText('Beta one')).toBeNull();
+        expect(screen.getByRole('alert').textContent).toMatch(/Try again/);
     });
 });
 

@@ -2,19 +2,18 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Search, Plus, Pin } from 'lucide-react';
 import { MdPreview } from 'md-editor-rt';
-import { api, getMdEditorTheme, getPublicConfig } from '../lib/api';
+import { getMdEditorTheme, getPublicConfig } from '../lib/api';
 import { onThemeChanged } from '../lib/theme-events';
-import { Post } from '../types';
+import { usePostSearch } from '../lib/use-post-search';
 
 export const Home = () => {
-    const [posts, setPosts] = useState<Post[]>([]);
-    const [search, setSearch] = useState('');
-    const [offset, setOffset] = useState(0);
-    const [total, setTotal] = useState(0);
     const [limit, setLimit] = useState(10);
     const [searchPlacement, setSearchPlacement] = useState<string>('top');
     const [editorTheme, setEditorTheme] = useState<'light' | 'dark'>(getMdEditorTheme());
+    const [searchDisabled, setSearchDisabled] = useState(false);
     const [ready, setReady] = useState(false);
+    const { posts, search, setSearch, term, loadError, canLoadMore, noMatches, status, fetchPosts, loadMore, retry } =
+        usePostSearch(ready, limit);
 
     useEffect(() => {
         return onThemeChanged(() => setEditorTheme(getMdEditorTheme()));
@@ -25,10 +24,11 @@ export const Home = () => {
             .then(data => {
                 const pageSize = Number(data.pagination) || 10;
                 setLimit(pageSize);
+                setSearchDisabled(!!data.security?.disablePublicSearch);
                 const place = data.searchPlacement || 'top';
                 // left/right → top for now (full sidebar layout later)
                 setSearchPlacement(
-                    place === 'none' || place === 'bottom' ? place : place === 'top' ? 'top' : 'top'
+                    place === 'none' || place === 'bottom' ? place : 'top'
                 );
                 return pageSize;
             })
@@ -39,31 +39,8 @@ export const Home = () => {
             });
     }, []);
 
-    const fetchPosts = (newOffset: number, pageSize = limit) => {
-        api.get(`/posts?limit=${pageSize}&offset=${newOffset}`).then(res => {
-            const list = res.data.posts || (Array.isArray(res.data) ? res.data : []);
-            if (newOffset === 0) {
-                setPosts(list);
-            } else {
-                setPosts(prev => [...prev, ...list]);
-            }
-            setTotal(res.data.total ?? list.length);
-            setOffset(newOffset);
-        });
-    };
-
-    const loadMore = () => {
-        fetchPosts(offset + limit);
-    };
-
-    const filteredPosts = posts.filter(
-        p =>
-            p.title.toLowerCase().includes(search.toLowerCase()) ||
-            (p.summary || '').toLowerCase().includes(search.toLowerCase())
-    );
-
     const searchBox =
-        searchPlacement !== 'none' ? (
+        searchPlacement !== 'none' && !searchDisabled ? (
             <div className="mb-8 relative" data-testid="public-search">
                 <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 opacity-50" size={20} />
                 <input
@@ -89,8 +66,15 @@ export const Home = () => {
                 <h1 className="page-heading">Latest writing</h1>
             </header>
             {searchPlacement !== 'bottom' && searchBox}
+            <p role="status" aria-live="polite" className="sr-only">{status}</p>
+            {loadError && (
+                <div role="alert" className="mb-6 p-4 border border-accent rounded text-center">
+                    <p>{loadError}</p>
+                    <button type="button" onClick={retry} className="mt-2 text-accent font-bold hover:underline">Try again</button>
+                </div>
+            )}
             <div className="grid gap-6">
-                {filteredPosts.map(post => (
+                {posts.map(post => (
                     <article
                         key={post.slug}
                         className="post-card p-4 sm:p-6 bg-secondary rounded-lg shadow-lg hover:shadow-xl transition border-l-4 border-accent"
@@ -98,7 +82,7 @@ export const Home = () => {
                         <p className="card-date">
                             {(() => {
                                 const d = post.date ? new Date(post.date) : null;
-                                return d && !isNaN(d.getTime()) ? (
+                                return d && !Number.isNaN(d.getTime()) ? (
                                     <time dateTime={d.toISOString()}>{d.toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' })}</time>
                                 ) : null;
                             })()}
@@ -122,7 +106,7 @@ export const Home = () => {
                     </article>
                 ))}
             </div>
-            {!search && posts.length < total && (
+            {canLoadMore && (
                 <div className="mt-8 text-center">
                     <button
                         onClick={loadMore}
@@ -132,9 +116,9 @@ export const Home = () => {
                     </button>
                 </div>
             )}
-            {search && filteredPosts.length === 0 && (
+            {noMatches && (
                 <div className="text-center py-20 opacity-50">
-                    <p className="text-xl">No posts matching &quot;{search}&quot;</p>
+                    <p className="text-xl">No posts matching &quot;{term}&quot;</p>
                 </div>
             )}
             {searchPlacement === 'bottom' && searchBox}
