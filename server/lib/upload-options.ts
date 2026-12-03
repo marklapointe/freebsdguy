@@ -7,7 +7,7 @@
 import multer from 'multer';
 import type { Request } from 'express';
 
-const DEFAULT_MAX_BYTES = 8 * 1024 * 1024; // 8 MiB
+export const DEFAULT_MAX_BYTES = 8 * 1024 * 1024; // 8 MiB
 const DEFAULT_MIME = new Set([
     'image/jpeg',
     'image/png',

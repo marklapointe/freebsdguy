@@ -10,6 +10,8 @@ ASSUME_YES = 0
 JSON = 0
 REPO_PURPOSE = application
 
+CONFIGURE = none
+
 help:
 	@printf "%s\n" \
 		"purpose: $(REPO_PURPOSE)" \
@@ -18,7 +20,6 @@ help:
 		"  make help          this message (default)" \
 		"  make preflight     report missing tools (JSON=1 for --json)" \
 		"  make install-deps  npm install (project node_modules)" \
-		"  make configure     nothing to configure" \
 		"  make build         npm run build" \
 		"  make test          npm test" \
 		"  make install       not packaged here; refuses without YES=1" \
@@ -32,7 +33,7 @@ help:
 		"  JSON=1                    preflight writes the --json contract" \
 		"  PREFIX=$(PREFIX)          install prefix (unused until install is filled in)"
 
-.PHONY: help purpose preflight deps install-deps configure build test install all run run-dev clean
+.PHONY: help purpose preflight deps install-deps build test install all run run-dev clean
 
 purpose:
 	@printf "%s\n" "$(REPO_PURPOSE)"
@@ -46,9 +47,6 @@ preflight:
 
 deps install-deps:
 	npm install
-
-configure:
-	@printf "%s\n" "nothing to configure"
 
 all: build
 

@@ -17,6 +17,7 @@ export interface ImageInfo {
     uploadedAt: number;
     size?: number;
     md5?: string;
+    sha256?: string;
 }
 
 export interface User {

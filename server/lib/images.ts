@@ -1,11 +1,11 @@
-import fs from 'fs';
-import path from 'path';
-import crypto from 'crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { migrateLegacyEntries } from './image-hash.ts';
 
 export interface ImageMetadata {
     filename: string; // The generated .webp name
     originalName: string;
-    md5: string;
+    md5?: string; sha256?: string; storedSize?: number; // md5: legacy, read-only; storedSize: set by migration
     size: number;
     uploadedAt: number;
 }
@@ -14,9 +14,9 @@ export interface ImageManifest {
     [filename: string]: ImageMetadata;
 }
 
-export function calculateMD5(buffer: Buffer): string {
-    return crypto.createHash('md5').update(buffer).digest('hex');
-}
+export {
+    hashImage, MAX_IMAGE_BYTES, newImageFilename
+} from './image-hash.ts';
 
 export function loadManifest(imagesDir: string): ImageManifest {
     const manifestPath = path.join(imagesDir, 'metadata.json');
@@ -24,7 +24,7 @@ export function loadManifest(imagesDir: string): ImageManifest {
         return {};
     }
     try {
-        return JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+        return migrateLegacyEntries(imagesDir, JSON.parse(fs.readFileSync(manifestPath, 'utf8')));
     } catch (e) {
         console.error('Error loading image manifest:', e);
         return {};
@@ -36,9 +36,9 @@ export function saveManifest(imagesDir: string, manifest: ImageManifest): void {
     fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
 }
 
-export function findDuplicate(manifest: ImageManifest, md5: string, size: number): ImageMetadata | null {
+export function findDuplicate(manifest: ImageManifest, sha256: string, size: number): ImageMetadata | null {
     for (const filename in manifest) {
-        if (manifest[filename].md5 === md5 && manifest[filename].size === size) {
+        if (manifest[filename].sha256 === sha256 && (manifest[filename].storedSize ?? manifest[filename].size) === size) {
             return manifest[filename];
         }
     }
