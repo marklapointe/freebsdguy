@@ -69,5 +69,11 @@ Call `get_playbook` (or read resource `mdweb://playbook`) for workflows.
 - Prefer loopback (`service.host` defaults to `127.0.0.1`) or TLS (`MDWEB_TLS=1` behind a reverse proxy).
 - CORS is an allowlist (`security.corsOrigins` or `MDWEB_CORS_ORIGINS`). `*` is ignored and is never combined with credentials.
 - `/mcp`, `/api`, and `POST /api/login` are rate limited. Excess requests get HTTP 429. Tune `security.mcpRateLimitMax`, `apiRateLimitMax`, and `loginRateLimitMax` (windows are in seconds).
+- Request bodies:
+  - JSON routes accept 100 KB.
+  - `/mcp` accepts up to `security.mcpBodyLimitBytes` (env `MDWEB_MCP_BODY_LIMIT_BYTES`, which takes precedence over the config value), default 11744052 bytes: the 8 MiB image cap plus 40% for base64. The value is capped at 64 MiB. The body is read only after the token is verified.
+  - `upload_image` also rejects an image over 8 MiB after decoding, with a message saying to resize or compress it.
+  - A body over the limit gets HTTP 413 with a JSON `message`. Shrink the image, or raise `mcpBodyLimitBytes`.
+  - Behind a reverse proxy, its limit must be at least `mcpBodyLimitBytes` (nginx: `client_max_body_size`, for example `12m`). The engine ships no proxy config of its own.
 
 See also [AUTH.md](./AUTH.md).

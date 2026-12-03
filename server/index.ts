@@ -7,6 +7,7 @@ import { runPreflight } from './lib/preflight.ts';
 import { JwtSecretFactory, JwtSecretError, resolveJwtSecret, INSECURE_DEFAULT_JWT_SECRET } from './lib/jwt-secret.ts';
 import { SecretFileError } from './lib/secret-file.ts';
 import { resolveBindHost, startHttpServer } from './lib/bind-address.ts';
+import { createJsonBodyParser } from './lib/body-limit.ts';
 import { createRateLimitMiddleware, resolveRateLimitSettings } from './lib/rate-limit.ts';
 import { corsOriginDecision, resolveAllowedOrigins } from './lib/cors-policy.ts';
 import { resolveTrustProxy } from './lib/trust-proxy.ts';
@@ -159,10 +160,10 @@ app.use(cors({
     },
     credentials: true
 }));
-app.use(express.json());
 app.use(createRateLimitMiddleware({
     getSettings: () => resolveRateLimitSettings(configHolder.get().security, process.env)
 }));
+app.use(createJsonBodyParser());
 
 registerRoutes(app, {
     secret: SECRET,

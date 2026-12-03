@@ -4,10 +4,10 @@
 import type { Express, Response } from 'express';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import type { AppContext } from '../lib/app-context.ts';
-import type { AuthenticatedRequest } from '../middleware/auth.ts';
-import { isAllowedRole, type Role } from '../middleware/auth.ts';
+import { isAllowedRole, type AuthenticatedRequest, type Role } from '../middleware/auth.ts';
 import { createMdwebMcpServer } from './create-server.ts';
 import { writeAudit } from '../lib/audit-log.ts';
+import { createMcpBodyParser } from '../lib/body-limit.ts';
 
 export function registerMcpRoutes(app: Express, ctx: AppContext): void {
     const { authenticate, getActiveConfig, setActiveConfig } = ctx;
@@ -55,7 +55,8 @@ export function registerMcpRoutes(app: Express, ctx: AppContext): void {
         }
     };
 
-    app.post('/mcp', authenticate, (req, res) => {
+    const mcpBody = createMcpBodyParser(() => getActiveConfig().security);
+    app.post('/mcp', authenticate, mcpBody, (req, res) => {
         void handleMcp(req as AuthenticatedRequest, res);
     });
 

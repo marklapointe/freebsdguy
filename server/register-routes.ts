@@ -37,7 +37,7 @@ import { filterPosts } from './lib/post-search.ts';
 import { buildMetaTags, injectMeta, publicOrigin } from './lib/og-meta.ts';
 import { feedResponse, postSlugOfPath } from './lib/rss.ts';
 import { AIServiceFactory } from './lib/ai-service.ts';
-import { calculateMD5, loadManifest, saveManifest, findDuplicate, findByName, withManifestLock } from './lib/images.ts';
+import { hashImage, loadManifest, saveManifest, findDuplicate, findByName, withManifestLock } from './lib/images.ts';
 import { PublicConfigBuilder } from './lib/public-config.ts';
 import { isSafePath, resolveConfiguredPath, resolvePostsDir, resolveImagesDir } from './lib/safe-path.ts';
 import { isAllowedRole, AuthenticatedRequest } from './middleware/auth.ts';
@@ -137,6 +137,7 @@ function securityConfigPatch(sec: ConfigBody, current: CurrentConfig): ConfigBod
         loginRateLimitMax: keep('loginRateLimitMax'),
         mcpRateLimitWindow: keep('mcpRateLimitWindow'),
         mcpRateLimitMax: keep('mcpRateLimitMax'),
+        mcpBodyLimitBytes: keep('mcpBodyLimitBytes'),
         corsOrigins: keep('corsOrigins'),
         trustProxy: keep('trustProxy')
     };
@@ -1128,13 +1129,13 @@ app.post('/api/admin/upload', authenticate, requireWriter, (req: AuthenticatedRe
       // Manifest read → sharp await → manifest write must not interleave with other writers
       await withManifestLock(imagesDir, async () => {
         const manifest = loadManifest(imagesDir);
-        const md5 = calculateMD5(req.file!.buffer);
+        const sha256 = hashImage(req.file!.buffer);
         const size = req.file!.size;
         const originalName = req.file!.originalname;
         const force = req.query.force === 'true';
 
         // 1. Check for content duplication
-        const duplicate = findDuplicate(manifest, md5, size);
+        const duplicate = findDuplicate(manifest, sha256, size);
         if (duplicate) {
             // Verify the file actually exists on disk
             const existingPath = path.join(imagesDir, duplicate.filename);
@@ -1191,7 +1192,7 @@ app.post('/api/admin/upload', authenticate, requireWriter, (req: AuthenticatedRe
         manifest[newFilename] = {
             filename: newFilename,
             originalName,
-            md5,
+            sha256,
             size,
             uploadedAt: Date.now()
         };

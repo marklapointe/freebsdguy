@@ -18,7 +18,7 @@ import {
 } from '../lib/config.ts';
 import { getPosts, getPost, savePost } from '../lib/posts.ts';
 import {
-    calculateMD5,
+    hashImage, MAX_IMAGE_BYTES, newImageFilename,
     loadManifest,
     saveManifest,
     findDuplicate,
@@ -331,15 +331,15 @@ export function createMdwebMcpServer(deps: McpServerDeps): McpServer {
                 if (getActive().security?.disableImages) return err('Image uploads are disabled');
                 const raw = dataBase64.includes(',') ? dataBase64.split(',')[1] : dataBase64;
                 const buffer = Buffer.from(raw, 'base64');
-                if (!buffer.length) return err('Empty image data');
+                if (!buffer.length || buffer.length > MAX_IMAGE_BYTES) return err(buffer.length ? `Image too large: ${buffer.length} bytes after decoding, the limit is ${MAX_IMAGE_BYTES} bytes (${MAX_IMAGE_BYTES / 1048576} MiB). Resize or compress it and upload again.` : 'Empty image data');
                 const dir = imagesDir(getActive());
                 if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
 
                 let result: { filename: string; url: string; duplicated?: boolean } | null = null;
                 await withManifestLock(dir, async () => {
                     const manifest = loadManifest(dir);
-                    const md5 = calculateMD5(buffer);
-                    const dup = findDuplicate(manifest, md5, buffer.length);
+                    const sha256 = hashImage(buffer);
+                    const dup = findDuplicate(manifest, sha256, buffer.length);
                     if (dup && fs.existsSync(path.join(dir, dup.filename))) {
                         result = {
                             filename: dup.filename,
@@ -348,14 +348,14 @@ export function createMdwebMcpServer(deps: McpServerDeps): McpServer {
                         };
                         return;
                     }
-                    const newFilename = `${Date.now()}-${Math.round(Math.random() * 1e9)}.webp`;
+                    const newFilename = newImageFilename();
                     const outputPath = path.join(dir, newFilename);
                     const sharp = (await import('sharp')).default;
                     await sharp(buffer, { animated: true }).webp({ effort: 4 }).toFile(outputPath);
                     manifest[newFilename] = {
                         filename: newFilename,
                         originalName: filename || newFilename,
-                        md5,
+                        sha256,
                         size: buffer.length,
                         uploadedAt: Date.now()
                     };

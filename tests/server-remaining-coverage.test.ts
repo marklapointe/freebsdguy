@@ -64,7 +64,7 @@ import {
     INSECURE_DEFAULT_JWT_SECRET
 } from '../server/lib/jwt-secret.ts';
 import { ensureDemoPosts, shippedPostsDir } from '../server/lib/demo-posts.ts';
-import { loadManifest, saveManifest, calculateMD5 } from '../server/lib/images.ts';
+import { loadManifest, saveManifest, hashImage } from '../server/lib/images.ts';
 import {
     FileSessionStore,
     parseCookies,
@@ -185,7 +185,7 @@ describe('config remaining branches', () => {
         expect(config.footer?.show).toBe(false);
         expect(config.service?.port).toBe(8080);
         expect(config.appearance?.themeMode).toBe('light');
-        expect(warnings.length).toBe(0);
+        expect(warnings).toHaveLength(0);
     });
 
     it('sanitizeUsers warns on missing username/hash and invalid users array', () => {
@@ -501,7 +501,7 @@ describe('themes remaining coverage', () => {
             throw new Error('EACCES');
         });
         const r = ensureRuntimeThemeCatalog(dest);
-        expect(r.copied.length).toBe(0);
+        expect(r.copied).toHaveLength(0);
         spy.mockRestore();
     });
 });
@@ -553,7 +553,7 @@ describe('posts remaining coverage', () => {
         const byTitle = getPosts(tempDir, { sortBy: 'title', sortOrder: 'asc' });
         expect(byTitle[0].pinned).toBe(true);
         const byAuthor = getPosts(tempDir, { sortBy: 'author', sortOrder: 'desc' });
-        expect(byAuthor.length).toBe(3);
+        expect(byAuthor).toHaveLength(3);
     });
 
     it('getPost generates summary from body when missing', () => {
@@ -677,7 +677,7 @@ describe('demo-posts remaining', () => {
         // create dest with one demo already so re-run copies rest
         const r = ensureDemoPosts(dir);
         // delete one dest and one wouldn't re-copy if src gone — just ensure re-run is 0
-        expect(ensureDemoPosts(dir).copied.length).toBe(0);
+        expect(ensureDemoPosts(dir).copied).toHaveLength(0);
         // force copy error
         const spy = vi.spyOn(fs, 'copyFileSync').mockImplementation(() => {
             throw new Error('EACCES');
@@ -686,7 +686,7 @@ describe('demo-posts remaining', () => {
         const victim = fs.readdirSync(dir).find((f) => f.endsWith('.md'));
         if (victim) fs.unlinkSync(path.join(dir, victim));
         const r2 = ensureDemoPosts(dir);
-        expect(r2.copied.length).toBe(0);
+        expect(r2.copied).toHaveLength(0);
         spy.mockRestore();
         fs.rmSync(dir, { recursive: true, force: true });
         expect(r.total).toBeGreaterThan(0);
@@ -702,7 +702,7 @@ describe('images remaining', () => {
             'a.webp': {
                 filename: 'a.webp',
                 originalName: 'a.png',
-                md5: calculateMD5(Buffer.from('x')),
+                sha256: hashImage(Buffer.from('x')),
                 size: 1,
                 uploadedAt: Date.now()
             }
@@ -726,6 +726,7 @@ describe('session-store remaining', () => {
         const store = new FileSessionStore(dir);
         store.ensureDir();
         store.ensureDir();
+        expect(fs.existsSync(dir)).toBe(true);
         fs.rmSync(dir, { recursive: true, force: true });
     });
 });
@@ -1521,13 +1522,13 @@ describe('register-routes error paths', () => {
             'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
             'base64'
         );
-        const md5 = calculateMD5(png);
+        const sha256 = hashImage(png);
         // orphaned duplicate entry (file missing)
         const manifest = loadManifest(imagesDir);
         manifest['missing-orphan.webp'] = {
             filename: 'missing-orphan.webp',
             originalName: 'orphan-dup.png',
-            md5,
+            sha256,
             size: png.length,
             uploadedAt: Date.now()
         };
@@ -1648,14 +1649,14 @@ describe('register-routes error paths', () => {
         expect([200, 400, 500, 503, 403]).toContain(bad.status);
 
         // orphaned duplicate: exact md5 of a real png, file missing
-        const md5 = calculateMD5(png);
+        const sha256 = hashImage(png);
         fs.mkdirSync(imagesDir, { recursive: true });
         const manifest = loadManifest(imagesDir);
         const orphanName = `orphan-${Date.now()}.webp`;
         manifest[orphanName] = {
             filename: orphanName,
             originalName: `unique-orphan-${Date.now()}.png`,
-            md5,
+            sha256,
             size: png.length,
             uploadedAt: Date.now()
         };
